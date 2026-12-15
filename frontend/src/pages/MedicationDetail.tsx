@@ -32,8 +32,8 @@ const FRACTIONS = [
 function formatDose(decimal: number): string {
   const whole = Math.floor(decimal);
   const frac = decimal - whole;
-  const match = FRACTIONS.find((f) => Math.abs(frac - f.value) < 0.02);
-  if (!match || frac < 0.01) return whole > 0 ? String(whole) : decimal.toFixed(2);
+  const match = FRACTIONS.find((f) => Math.abs(frac - f.value) < 0.00005);
+  if (!match) return decimal.toLocaleString("it-IT", { maximumFractionDigits: 4 });
   return whole > 0 ? `${whole} + ${match.label}` : match.label;
 }
 
@@ -443,17 +443,27 @@ export function MedicationDetail() {
 
       {/* Therapy Dialog */}
       <Dialog open={therapyDialogOpen} onOpenChange={setTherapyDialogOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editingTherapy ? "Modifica terapia" : "Aggiungi terapia"}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4 py-2">
+          <form
+            id="therapy-form"
+            className="space-y-4 py-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!saving && therapyForm.dose_per_intake > 0) void handleSaveTherapy();
+            }}
+          >
             <div className="space-y-2">
               <Label>Dose per somministrazione ({medication.unit})</Label>
-              <DoseInput
-                value={therapyForm.dose_per_intake}
-                onChange={(v) => setTherapyForm({ ...therapyForm, dose_per_intake: v })}
-              />
+              {therapyDialogOpen && (
+                <DoseInput
+                  allowCustom
+                  value={therapyForm.dose_per_intake}
+                  onChange={(v) => setTherapyForm({ ...therapyForm, dose_per_intake: v })}
+                />
+              )}
             </div>
             <fieldset className="space-y-2">
               <legend className="text-sm font-medium">Frequenza</legend>
@@ -496,6 +506,7 @@ export function MedicationDetail() {
               <Label>Data inizio</Label>
               <Input
                 type="date"
+                required
                 value={therapyForm.start_date}
                 onChange={(e) => setTherapyForm({ ...therapyForm, start_date: e.target.value })}
               />
@@ -516,11 +527,12 @@ export function MedicationDetail() {
                 placeholder="note sulla terapia"
               />
             </div>
-          </div>
+          </form>
           <DialogFooter>
             <Button variant="outline" onClick={() => setTherapyDialogOpen(false)}>Annulla</Button>
             <Button
-              onClick={handleSaveTherapy}
+              type="submit"
+              form="therapy-form"
               disabled={
                 saving || therapyForm.dose_per_intake <= 0 ||
                 !Number.isInteger(therapyForm.intakes_per_period) || therapyForm.intakes_per_period < 1 ||
