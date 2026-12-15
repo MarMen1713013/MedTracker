@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   medicationsApi,
   type ActiveIngredientSuggestion,
@@ -32,6 +33,11 @@ const emptyForm: MedFormData = {
   notes: "",
 };
 
+const MEDICATION_UNITS = [
+  "compresse", "capsule", "fiale", "bustine", "gocce", "ml", "g",
+  "dosi", "spruzzi", "cerotti", "supposte", "unità",
+];
+
 export function Medications() {
   const navigate = useNavigate();
   const [medications, setMedications] = useState<Medication[]>([]);
@@ -39,6 +45,7 @@ export function Medications() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Medication | null>(null);
   const [form, setForm] = useState<MedFormData>(emptyForm);
+  const [customUnit, setCustomUnit] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lookingUpIngredient, setLookingUpIngredient] = useState(false);
   const [ingredientSuggestions, setIngredientSuggestions] = useState<ActiveIngredientSuggestion[]>([]);
@@ -60,6 +67,7 @@ export function Medications() {
   const openAdd = () => {
     setEditing(null);
     setForm(emptyForm);
+    setCustomUnit(false);
     setIngredientSuggestions([]);
     setDialogOpen(true);
   };
@@ -67,6 +75,7 @@ export function Medications() {
   const openEdit = (med: Medication, e: React.MouseEvent) => {
     e.stopPropagation();
     setEditing(med);
+    setCustomUnit(!MEDICATION_UNITS.includes(med.unit));
     setForm({
       name: med.name,
       active_ingredient: med.active_ingredient ?? "",
@@ -114,6 +123,7 @@ export function Medications() {
         ...form,
         active_ingredient: form.active_ingredient.trim() || null,
         dosage: form.dosage.trim() || null,
+        unit: form.unit.trim(),
         notes: form.notes || null,
       };
       if (editing) {
@@ -334,8 +344,31 @@ export function Medications() {
               )}
             </div>
             <div className="space-y-2">
-              <Label>Unità</Label>
-              <Input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} placeholder="compresse, gocce, ml..." />
+              <Label htmlFor="medication-unit">Unità di misura</Label>
+              <Select
+                value={customUnit ? "custom" : form.unit}
+                onValueChange={(unit) => {
+                  setCustomUnit(unit === "custom");
+                  setForm({ ...form, unit: unit === "custom" ? "" : unit });
+                }}
+              >
+                <SelectTrigger id="medication-unit">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MEDICATION_UNITS.map((unit) => <SelectItem key={unit} value={unit}>{unit}</SelectItem>)}
+                  <SelectItem value="custom">Altro</SelectItem>
+                </SelectContent>
+              </Select>
+              {customUnit && (
+                <Input
+                  aria-label="Unità di misura personalizzata"
+                  value={form.unit}
+                  maxLength={50}
+                  onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                  placeholder="Es. misurini"
+                />
+              )}
             </div>
             <div className="space-y-2">
               <Label>Soglia notifica (giorni)</Label>
@@ -353,7 +386,7 @@ export function Medications() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>Annulla</Button>
-            <Button onClick={handleSave} disabled={saving || !form.name || !form.unit}>
+            <Button onClick={handleSave} disabled={saving || !form.name || !form.unit.trim()}>
               {saving ? "Salvataggio..." : "Salva"}
             </Button>
           </DialogFooter>
