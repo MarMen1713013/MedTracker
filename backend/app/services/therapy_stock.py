@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app import models
 from app.database import SessionLocal
-from app.services.calculator import therapy_applies_on_date, therapy_daily_dose, therapy_today
+from app.services.calculator import therapy_dose_on_date, therapy_today
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,12 @@ def record_therapy_usage_for_date(target_date: date, db: Session) -> int:
 
     medications = (
         db.query(models.Medication)
-        .options(selectinload(models.Medication.therapies).selectinload(models.Therapy.suspensions))
+        .options(
+            selectinload(models.Medication.therapies).options(
+                selectinload(models.Therapy.suspensions),
+                selectinload(models.Therapy.schedule_history),
+            )
+        )
         .order_by(models.Medication.id)
         .with_for_update(key_share=True)
         .all()
@@ -34,8 +39,7 @@ def record_therapy_usage_for_date(target_date: date, db: Session) -> int:
         daily_total = Decimal("0")
 
         for therapy in medication.therapies:
-            if therapy_applies_on_date(therapy, target_date):
-                daily_total += therapy_daily_dose(therapy)
+            daily_total += therapy_dose_on_date(therapy, target_date)
 
         if daily_total <= 0:
             continue
@@ -72,6 +76,9 @@ def backfill_therapy_usage_entries(up_to_date: date | None = None) -> int:
 
     try:
         start_date = db.query(func.min(models.Therapy.start_date)).scalar()
+        history_start = db.query(func.min(models.TherapyScheduleHistory.start_date)).scalar()
+        if start_date is not None and history_start is not None:
+            start_date = min(start_date, history_start)
         if start_date is None or start_date > target_end_date:
             return 0
 

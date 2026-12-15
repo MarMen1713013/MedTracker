@@ -48,11 +48,15 @@ export interface Medication {
   created_at: string;
 }
 
+export type TherapyPeriod = "hour" | "day" | "week" | "month";
+
 export interface Therapy {
   id: number;
   medication_id: number;
   dose_per_intake: number;
-  intakes_per_day: number;
+  intakes_per_period: number;
+  period_unit: TherapyPeriod;
+  period_length: number;
   start_date: string;
   end_date: string | null;
   is_active: boolean;

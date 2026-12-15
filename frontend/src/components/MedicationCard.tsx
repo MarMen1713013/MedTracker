@@ -81,7 +81,7 @@ export function MedicationCard({ level }: MedicationCardProps) {
           )}
           {daily_dose > 0 && (
             <div className="flex justify-between">
-              <span>Dose giornaliera</span>
+              <span>Consumo medio</span>
               <span className="font-medium text-foreground">
                 {Number(daily_dose).toFixed(2)} {medication.unit}/g
               </span>
