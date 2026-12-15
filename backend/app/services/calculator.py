@@ -1,17 +1,26 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
+from zoneinfo import ZoneInfo
+
 from app import models, schemas
+from app.config import settings
+
+
+def therapy_today() -> date:
+    return datetime.now(ZoneInfo(settings.tz)).date()
 
 
 def therapy_applies_on_date(therapy: models.Therapy, target_date: date) -> bool:
-    if not therapy.is_active:
-        return False
     if therapy.start_date > target_date:
         return False
     if therapy.end_date is not None and therapy.end_date < target_date:
         return False
-    return True
+    return not any(
+        suspension.suspended_on <= target_date
+        and (suspension.resumed_on is None or target_date < suspension.resumed_on)
+        for suspension in therapy.suspensions
+    )
 
 
 def therapy_daily_dose(therapy: models.Therapy) -> Decimal:
@@ -19,7 +28,7 @@ def therapy_daily_dose(therapy: models.Therapy) -> Decimal:
 
 
 def compute_stock_level(medication: models.Medication) -> schemas.StockLevel:
-    today = date.today()
+    today = therapy_today()
 
     remaining = sum(
         Decimal(str(entry.quantity)) for entry in medication.stock_entries

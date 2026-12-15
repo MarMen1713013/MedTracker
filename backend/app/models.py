@@ -48,6 +48,22 @@ class Therapy(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     medication = relationship("Medication", back_populates="therapies")
+    suspensions = relationship(
+        "TherapySuspension", back_populates="therapy", cascade="all, delete-orphan"
+    )
+
+
+class TherapySuspension(Base):
+    __tablename__ = "therapy_suspensions"
+
+    id = Column(Integer, primary_key=True)
+    therapy_id = Column(
+        Integer, ForeignKey("therapies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    suspended_on = Column(Date, nullable=False)
+    resumed_on = Column(Date, nullable=True)
+
+    therapy = relationship("Therapy", back_populates="suspensions")
 
 
 class StockEntry(Base):
