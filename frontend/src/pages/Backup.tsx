@@ -61,7 +61,7 @@ export function Backup() {
   };
 
   const handleRestore = async (filename: string) => {
-    if (!confirm(`Ripristinare dal backup "${filename}"? Tutti i dati attuali verranno sovrascritti.`)) return;
+    if (!confirm(`Ripristinare dal backup "${filename}"? I dati inclusi nel backup sostituiranno quelli correnti.`)) return;
     try {
       await backupApi.restore(filename);
       toast({ title: "Ripristino completato", description: "Il database è stato ripristinato" });
