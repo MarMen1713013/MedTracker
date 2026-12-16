@@ -65,7 +65,9 @@ def _backup_columns(table: str) -> tuple[str, ...]:
     return tuple(column.name for column in models.Base.metadata.tables[table].columns)
 
 
-def _read_copy_sections(raw: str) -> dict[str, tuple[tuple[str, ...], list[str]]]:
+def _read_copy_sections(
+    raw: str, allowed_tables: tuple[str, ...]
+) -> dict[str, tuple[tuple[str, ...], list[str]]]:
     sections = {}
     lines = iter(raw.replace("\r\n", "\n").split("\n"))
     for line in lines:
@@ -82,7 +84,7 @@ def _read_copy_sections(raw: str) -> dict[str, tuple[tuple[str, ...], list[str]]
         else:
             raise ValueError(f"Sezione incompleta nel backup: {table}")
 
-        if table not in (*BACKUP_TABLES, OWNER_TABLE):
+        if table not in allowed_tables:
             continue
         if (
             table in sections or len(set(columns)) != len(columns)
@@ -95,7 +97,10 @@ def _read_copy_sections(raw: str) -> dict[str, tuple[tuple[str, ...], list[str]]
 
 
 def _build_restore_sql(raw: str) -> bytes:
-    sections = _read_copy_sections(raw)
+    raw = raw.lstrip()
+    full_backup = raw.startswith("-- MedTracker backup ")
+    allowed_tables = (*BACKUP_TABLES, OWNER_TABLE) if full_backup else ("medications", "stock_entries")
+    sections = _read_copy_sections(raw, allowed_tables)
     if not {"medications", "stock_entries"} <= sections.keys():
         raise ValueError("Il backup deve contenere farmaci e movimenti di scorta")
     if raw.startswith(BACKUP_HEADER) and "therapy_stock_usage" not in sections:
@@ -107,7 +112,7 @@ def _build_restore_sql(raw: str) -> bytes:
 
     tables = ", ".join(f"public.{table}" for table in BACKUP_TABLES)
     statements = [f"LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE;"]
-    if "therapies" in sections or raw.startswith("-- MedTracker backup "):
+    if full_backup:
         if not {"therapies", "therapy_suspensions", "therapy_schedule_history", OWNER_TABLE} <= sections.keys():
             raise ValueError("Il backup delle terapie è incompleto")
         statements.extend([
@@ -142,8 +147,6 @@ INSERT INTO public.therapies SELECT * FROM restore_therapies;
             copy("therapy_schedule_history", "public.therapy_schedule_history"),
         ])
     else:
-        if {"therapy_suspensions", "therapy_schedule_history", "therapy_stock_usage", OWNER_TABLE} & sections.keys():
-            raise ValueError("Il backup delle terapie è incompleto")
         medication_columns = sections["medications"][0]
         columns = ", ".join(medication_columns)
         updates = ", ".join(f"{column} = EXCLUDED.{column}" for column in medication_columns if column != "id")
@@ -411,7 +414,7 @@ def restore_backup(
         raise HTTPException(status_code=404, detail="Backup file not found")
 
     try:
-        sql = _build_restore_sql(_read_backup_sql(filepath).decode("utf-8"))
+        sql = _build_restore_sql(_read_backup_sql(filepath).decode("utf-8-sig"))
     except (ValueError, EOFError, gzip.BadGzipFile) as exc:
         raise HTTPException(status_code=400, detail=f"Backup non valido: {exc}") from exc
 

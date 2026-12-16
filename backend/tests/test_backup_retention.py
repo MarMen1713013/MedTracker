@@ -62,6 +62,9 @@ COPY public.stock_entries (id, medication_id, quantity, notes, created_at) FROM 
 COPY public.users (id, username) FROM stdin;
 1\tignored
 \\.
+COPY public.therapies (id, medication_id) FROM stdin;
+20\t1
+\\.
 """
 
         sanitized = backup._build_restore_sql(legacy_dump).decode()
@@ -72,6 +75,21 @@ COPY public.users (id, username) FROM stdin;
         )
         self.assertIn("Farmaco legacy", sanitized)
         self.assertNotIn("COPY public.users", sanitized)
+        self.assertNotIn("COPY public.therapies", sanitized)
+
+    def test_incomplete_current_backup_is_not_imported_as_legacy(self):
+        filename = "medtracker_incomplete.sql"
+        (backup.BACKUP_DIR / filename).write_text(
+            backup.BACKUP_HEADER + "\n"
+            "COPY public.medications (id, name) FROM stdin;\n\\.\n"
+            "COPY public.stock_entries (id) FROM stdin;\n\\.\n"
+        )
+        with patch.object(backup, "_run_backup_sql") as run_sql:
+            with self.assertRaises(HTTPException) as error:
+                backup.restore_backup(filename, None)
+
+        self.assertEqual(error.exception.status_code, 400)
+        run_sql.assert_not_called()
 
     def test_medication_copy_with_dosage_is_kept_for_restore(self):
         current_dump = """\
