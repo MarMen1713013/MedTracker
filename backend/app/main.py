@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from app.config import settings
+from app.database import SessionLocal
 from app.routers import auth, medications, therapies, stock, backup, settings as settings_router
 
 logging.basicConfig(level=logging.INFO)
@@ -77,10 +78,12 @@ scheduler = BackgroundScheduler(timezone=APP_TIMEZONE)
 async def lifespan(app: FastAPI):
     run_migrations()
     run_daily_therapy_stock_update()
+    with SessionLocal() as db:
+        notification_hour = settings_router.get_notification_hour(db)
 
     scheduler.add_job(
         run_daily_notifications,
-        CronTrigger(hour=settings.notification_hour, minute=0, timezone=APP_TIMEZONE),
+        CronTrigger(hour=notification_hour, minute=0, timezone=APP_TIMEZONE),
         id="daily_notifications",
         replace_existing=True,
     )
@@ -101,7 +104,7 @@ async def lifespan(app: FastAPI):
         "Scheduler timezone %s. Notifications at %s:00, backups at %s:00, "
         "therapy stock updates at 00:00",
         settings.tz,
-        settings.notification_hour,
+        notification_hour,
         settings.backup_cron_hour,
     )
 

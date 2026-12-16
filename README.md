@@ -41,6 +41,8 @@ Ogni medicinale può avere un **dosaggio o una concentrazione** opzionale, per e
 | `AIFA_LOOKUP_ENABLED` | `true` | Abilita la ricerca online dei medicinali umani AIFA |
 | `VETERINARY_LOOKUP_ENABLED` | `true` | Abilita la ricerca nell'archivio veterinario del Ministero della Salute |
 
+L'ora delle notifiche salvata in **Impostazioni** prevale su `NOTIFICATION_HOUR` dal successivo riavvio del backend.
+
 La retention può essere modificata anche dall'interfaccia **Impostazioni**. Il valore salvato nel database prevale sulla variabile d'ambiente, viene letto a ogni esecuzione giornaliera e non richiede un riavvio. La pulizia conserva sempre il backup più recente.
 
 La ricerca del principio attivo interroga online l'anagrafica AIFA completa per i medicinali umani, incluse le classi C e OTC, e l'open data giornaliero del Ministero della Salute per i medicinali veterinari. L'archivio veterinario viene mantenuto in memoria per 24 ore; al primo utilizzo il download può richiedere qualche secondo. Il container deve poter raggiungere via HTTPS `api.aifa.gov.it` e `www.dati.salute.gov.it`. Se una fonte non è disponibile, le altre continuano a funzionare e il principio attivo resta sempre compilabile manualmente.
