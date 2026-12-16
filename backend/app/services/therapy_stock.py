@@ -2,7 +2,7 @@ import logging
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models
@@ -35,7 +35,14 @@ def record_therapy_usage_for_date(target_date: date, db: Session) -> int:
         .with_for_update(key_share=True)
         .all()
     )
+    recorded_medications = set(db.scalars(
+        select(models.TherapyStockUsage.medication_id)
+        .where(models.TherapyStockUsage.usage_date == target_date)
+    ))
     for medication in medications:
+        if medication.id in recorded_medications:
+            continue
+
         daily_total = Decimal("0")
 
         for therapy in medication.therapies:
@@ -44,25 +51,15 @@ def record_therapy_usage_for_date(target_date: date, db: Session) -> int:
         if daily_total <= 0:
             continue
 
-        existing = (
-            db.query(models.StockEntry)
-            .filter(
-                models.StockEntry.medication_id == medication.id,
-                models.StockEntry.notes == note,
-            )
-            .first()
-        )
-        if existing:
-            continue
-
-        db.add(
+        db.add_all([
+            models.TherapyStockUsage(medication_id=medication.id, usage_date=target_date),
             models.StockEntry(
                 medication_id=medication.id,
                 quantity=-daily_total,
                 notes=note,
                 created_at=entry_created_at,
-            )
-        )
+            ),
+        ])
         created_entries += 1
 
     db.commit()

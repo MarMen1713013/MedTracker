@@ -99,6 +99,15 @@ class StockEntry(Base):
     medication = relationship("Medication", back_populates="stock_entries")
 
 
+class TherapyStockUsage(Base):
+    __tablename__ = "therapy_stock_usage"
+
+    medication_id = Column(
+        Integer, ForeignKey("medications.id", ondelete="CASCADE"), primary_key=True
+    )
+    usage_date = Column(Date, primary_key=True, index=True)
+
+
 class Setting(Base):
     __tablename__ = "settings"
 

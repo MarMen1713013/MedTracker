@@ -7,7 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app import models, schemas
-from app.routers import therapies
+from app.routers import stock, therapies
 from app.services import therapy_stock
 from app.services.calculator import therapy_daily_dose, therapy_dose_on_date
 
@@ -122,3 +122,20 @@ class TherapyStockTests(unittest.TestCase):
                 "uso per terapia del 20261204": Decimal("-3"),
             },
         )
+
+    def test_editing_or_removing_a_movement_does_not_repeat_the_charge(self):
+        self.create_therapy()
+        through = date(2026, 12, 1)
+        self.assertEqual(self.backfill(through), 1)
+        entry = self.db.query(models.StockEntry).one()
+
+        updated = stock.update_stock_entry(
+            entry.id, schemas.StockEntryUpdate(notes="Correzione", quantity="-0.5"),
+            db=self.db, _=self.user,
+        )
+        self.assertEqual(self.backfill(through), 0)
+        self.assertEqual(self.stock_by_date(), {"Correzione": Decimal("-0.5")})
+
+        stock.delete_stock_entry(updated.id, db=self.db, _=self.user)
+        self.assertEqual(self.backfill(through), 0)
+        self.assertEqual(self.stock_by_date(), {})

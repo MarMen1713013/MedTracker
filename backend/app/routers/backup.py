@@ -24,9 +24,10 @@ BACKUP_TABLES = (
     "therapies",
     "therapy_suspensions",
     "therapy_schedule_history",
+    "therapy_stock_usage",
 )
 OWNER_TABLE = "medtracker_backup_owners"
-BACKUP_HEADER = "-- MedTracker backup v2"
+BACKUP_HEADER = "-- MedTracker backup v3"
 COPY_HEADER = re.compile(r"COPY public\.([a-z_]+) \(([a-z_, ]+)\) FROM stdin;")
 APP_TIMEZONE = ZoneInfo(settings.tz)
 
@@ -97,6 +98,8 @@ def _build_restore_sql(raw: str) -> bytes:
     sections = _read_copy_sections(raw)
     if not {"medications", "stock_entries"} <= sections.keys():
         raise ValueError("Il backup deve contenere farmaci e movimenti di scorta")
+    if raw.startswith(BACKUP_HEADER) and "therapy_stock_usage" not in sections:
+        raise ValueError("Il backup dei consumi automatici è incompleto")
 
     def copy(table: str, target: str) -> str:
         columns, rows = sections[table]
@@ -104,7 +107,7 @@ def _build_restore_sql(raw: str) -> bytes:
 
     tables = ", ".join(f"public.{table}" for table in BACKUP_TABLES)
     statements = [f"LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE;"]
-    if "therapies" in sections or raw.startswith(BACKUP_HEADER):
+    if "therapies" in sections or raw.startswith("-- MedTracker backup "):
         if not {"therapies", "therapy_suspensions", "therapy_schedule_history", OWNER_TABLE} <= sections.keys():
             raise ValueError("Il backup delle terapie è incompleto")
         statements.extend([
@@ -139,7 +142,7 @@ INSERT INTO public.therapies SELECT * FROM restore_therapies;
             copy("therapy_schedule_history", "public.therapy_schedule_history"),
         ])
     else:
-        if {"therapy_suspensions", "therapy_schedule_history", OWNER_TABLE} & sections.keys():
+        if {"therapy_suspensions", "therapy_schedule_history", "therapy_stock_usage", OWNER_TABLE} & sections.keys():
             raise ValueError("Il backup delle terapie è incompleto")
         medication_columns = sections["medications"][0]
         columns = ", ".join(medication_columns)
@@ -166,7 +169,7 @@ BEGIN
         RAISE EXCEPTION 'Il backup delle scorte non è compatibile con i farmaci delle terapie presenti';
     END IF;
 END $$;
-TRUNCATE TABLE public.stock_entries RESTART IDENTITY;
+TRUNCATE TABLE public.stock_entries, public.therapy_stock_usage RESTART IDENTITY;
 DELETE FROM public.medications AS medication
 WHERE NOT EXISTS (SELECT FROM restore_medications WHERE id = medication.id);
 """,
@@ -174,6 +177,17 @@ WHERE NOT EXISTS (SELECT FROM restore_medications WHERE id = medication.id);
             f"ON CONFLICT (id) DO UPDATE SET {updates};",
             copy("stock_entries", "public.stock_entries"),
         ])
+
+    if "therapy_stock_usage" in sections:
+        statements.append(copy("therapy_stock_usage", "public.therapy_stock_usage"))
+    else:
+        statements.append("""
+INSERT INTO public.therapy_stock_usage (medication_id, usage_date)
+SELECT DISTINCT medication_id, created_at::date - 1
+FROM public.stock_entries
+WHERE created_at::time = TIME '00:00:00'
+  AND notes = 'uso per terapia del ' || to_char(created_at::date - 1, 'YYYYMMDD');
+""")
 
     # Unlike setval(), ALTER SEQUENCE ... RESTART rolls back with the data.
     for table in BACKUP_TABLES:

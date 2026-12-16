@@ -94,7 +94,7 @@ La porta `8000` è pubblicata dall'attuale Compose. Per un'installazione solo lo
 
 ## Backup e ripristino
 
-I backup compressi sono salvati in `/backups`. Includono farmaci, movimenti di scorta, terapie e storico delle sospensioni e delle frequenze. Il ripristino applica tutte le modifiche in una sola transazione. Per ripristinare terapie associate a utenti, gli stessi nomi utente devono esistere nell'installazione di destinazione. Gli account e le impostazioni restano quelli dell'installazione.
+I backup compressi sono salvati in `/backups`. Includono farmaci, movimenti di scorta, terapie, storico delle sospensioni e delle frequenze e giorni di consumo già contabilizzati. Il ripristino applica tutte le modifiche in una sola transazione. Per ripristinare terapie associate a utenti, gli stessi nomi utente devono esistere nell'installazione di destinazione. Gli account e le impostazioni restano quelli dell'installazione.
 
 I backup precedenti che contengono solo farmaci e movimenti sono compatibili se i farmaci associati alle terapie correnti corrispondono. Quelle terapie vengono conservate. I file possono essere creati, importati, scaricati, ripristinati ed eliminati dalla pagina **Backup**.
 
