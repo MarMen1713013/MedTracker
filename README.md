@@ -41,6 +41,8 @@ Ogni medicinale può avere un **dosaggio o una concentrazione** opzionale, per e
 | `AIFA_LOOKUP_ENABLED` | `true` | Abilita la ricerca online dei medicinali umani AIFA |
 | `VETERINARY_LOOKUP_ENABLED` | `true` | Abilita la ricerca nell'archivio veterinario del Ministero della Salute |
 
+L'ora delle notifiche salvata in **Impostazioni** prevale su `NOTIFICATION_HOUR` dal successivo riavvio del backend.
+
 La retention può essere modificata anche dall'interfaccia **Impostazioni**. Il valore salvato nel database prevale sulla variabile d'ambiente, viene letto a ogni esecuzione giornaliera e non richiede un riavvio. La pulizia conserva sempre il backup più recente.
 
 La ricerca del principio attivo interroga online l'anagrafica AIFA completa per i medicinali umani, incluse le classi C e OTC, e l'open data giornaliero del Ministero della Salute per i medicinali veterinari. L'archivio veterinario viene mantenuto in memoria per 24 ore; al primo utilizzo il download può richiedere qualche secondo. Il container deve poter raggiungere via HTTPS `api.aifa.gov.it` e `www.dati.salute.gov.it`. Se una fonte non è disponibile, le altre continuano a funzionare e il principio attivo resta sempre compilabile manualmente.
@@ -94,6 +96,8 @@ La porta `8000` è pubblicata dall'attuale Compose. Per un'installazione solo lo
 
 ## Backup e ripristino
 
-I backup compressi sono salvati in `/backups`. Contengono farmaci e movimenti di scorta; non sono quindi un backup completo di utenti, impostazioni e terapie. Il ripristino svuota le terapie per evitare riferimenti incoerenti. I file possono essere creati, importati, scaricati, ripristinati ed eliminati dalla pagina **Backup**.
+I backup compressi sono salvati in `/backups`. Includono farmaci, movimenti di scorta, terapie, storico delle sospensioni e delle frequenze e giorni di consumo già contabilizzati. Il ripristino applica tutte le modifiche in una sola transazione. Per ripristinare terapie associate a utenti, gli stessi nomi utente devono esistere nell'installazione di destinazione. Gli account e le impostazioni restano quelli dell'installazione.
+
+I backup precedenti che contengono solo farmaci e movimenti sono compatibili se i farmaci associati alle terapie correnti corrispondono. Quelle terapie vengono conservate. I file possono essere creati, importati, scaricati, ripristinati ed eliminati dalla pagina **Backup**.
 
 La retention giornaliera riguarda tutti i file di backup riconosciuti nella directory. Il file più recente non viene eliminato anche quando gli altri risultano scaduti.

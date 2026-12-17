@@ -14,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "@/components/ui/use-toast";
+import { formatTherapyInterval } from "@/lib/therapy";
 
 type ReportScope = "therapies" | "stock" | "both";
 
@@ -212,7 +213,8 @@ export function PrintSummary() {
                   ) : (
                     <div className="mt-2 divide-y">
                       {activeTherapies.map(({ therapy, medication }, index) => {
-                        const dailyDose = Number(therapy.dose_per_intake) * therapy.intakes_per_day;
+                        const interval = formatTherapyInterval(therapy);
+                        const periodDose = Number(therapy.dose_per_intake) * therapy.intakes_per_period;
                         return (
                           <article
                             key={therapy.id}
@@ -242,11 +244,11 @@ export function PrintSummary() {
                                 {formatQuantity(therapy.dose_per_intake)} {medication.unit} per assunzione
                               </p>
                               <p className="text-sm">
-                                {therapy.intakes_per_day}{" "}
-                                {therapy.intakes_per_day === 1 ? "assunzione" : "assunzioni"} al giorno
+                                {therapy.intakes_per_period}{" "}
+                                {therapy.intakes_per_period === 1 ? "assunzione" : "assunzioni"} ogni {interval}
                               </p>
                               <p className="mt-1 text-sm font-medium">
-                                Totale: {formatQuantity(dailyDose)} {medication.unit} al giorno
+                                Totale: {formatQuantity(periodDose)} {medication.unit} ogni {interval}
                               </p>
                               {therapy.notes && (
                                 <p className="mt-2 border-t pt-2 text-sm">
@@ -298,7 +300,7 @@ export function PrintSummary() {
                                 {formatQuantity(level.remaining_quantity)} {level.medication.unit}
                               </p>
                               <p className="text-xs text-muted-foreground print:text-gray-700">
-                                Consumo: {formatQuantity(level.daily_dose)} {level.medication.unit}/giorno
+                                Consumo medio: {formatQuantity(level.daily_dose)} {level.medication.unit}/giorno
                               </p>
                             </div>
                             <div className="text-sm">

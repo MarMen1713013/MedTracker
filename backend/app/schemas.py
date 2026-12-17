@@ -1,6 +1,6 @@
 from datetime import date, datetime
-from typing import Optional, List
-from pydantic import BaseModel, Field
+from typing import Optional, List, Literal
+from pydantic import AliasChoices, BaseModel, Field, computed_field, field_validator
 from decimal import Decimal
 
 
@@ -67,10 +67,18 @@ class MedicationOut(BaseModel):
 
 # ── Therapies ─────────────────────────────────────────────────────────────────
 
+TherapyPeriod = Literal["hour", "day", "week", "month"]
+
+
 class TherapyCreate(BaseModel):
     medication_id: int
     dose_per_intake: Decimal = Field(..., gt=0)
-    intakes_per_day: int = Field(..., ge=1)
+    intakes_per_period: int = Field(
+        ..., ge=1, le=2_147_483_647,
+        validation_alias=AliasChoices("intakes_per_period", "intakes_per_day"),
+    )
+    period_unit: TherapyPeriod = "day"
+    period_length: int = Field(1, ge=1, le=2_147_483_647)
     start_date: date = Field(default_factory=date.today)
     end_date: Optional[date] = None
     is_active: bool = True
@@ -79,11 +87,26 @@ class TherapyCreate(BaseModel):
 
 class TherapyUpdate(BaseModel):
     dose_per_intake: Optional[Decimal] = Field(None, gt=0)
-    intakes_per_day: Optional[int] = Field(None, ge=1)
+    intakes_per_period: Optional[int] = Field(
+        None, ge=1, le=2_147_483_647,
+        validation_alias=AliasChoices("intakes_per_period", "intakes_per_day"),
+    )
+    period_unit: Optional[TherapyPeriod] = None
+    period_length: Optional[int] = Field(None, ge=1, le=2_147_483_647)
     start_date: Optional[date] = None
     end_date: Optional[date] = None
     is_active: Optional[bool] = None
     notes: Optional[str] = None
+
+    @field_validator(
+        "dose_per_intake", "intakes_per_period", "period_unit", "period_length",
+        "start_date", "is_active",
+    )
+    @classmethod
+    def reject_null_updates(cls, value):
+        if value is None:
+            raise ValueError("Il campo non può essere vuoto")
+        return value
 
 
 class TherapyOut(BaseModel):
@@ -91,12 +114,19 @@ class TherapyOut(BaseModel):
     medication_id: int
     user_id: Optional[int]
     dose_per_intake: Decimal
-    intakes_per_day: int
+    intakes_per_period: int
+    period_unit: TherapyPeriod
+    period_length: int
     start_date: date
     end_date: Optional[date]
     is_active: bool
     notes: Optional[str]
     created_at: datetime
+
+    @computed_field
+    @property
+    def intakes_per_day(self) -> int:
+        return self.intakes_per_period
 
     class Config:
         from_attributes = True

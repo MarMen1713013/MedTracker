@@ -9,11 +9,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { DoseInput } from "@/components/DoseInput";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   medicationsApi, therapiesApi, stockApi,
-  type Medication, type Therapy, type StockEntry, type StockLevel,
+  type Medication, type Therapy, type TherapyPeriod, type StockEntry, type StockLevel,
 } from "@/api/client";
 import { toast } from "@/components/ui/use-toast";
+import { formatTherapyInterval, THERAPY_PERIODS } from "@/lib/therapy";
 
 function formatDate(isoOrDate: string): string {
   return new Date(isoOrDate).toLocaleDateString("it-IT", { day: "2-digit", month: "short", year: "numeric" });
@@ -30,8 +32,8 @@ const FRACTIONS = [
 function formatDose(decimal: number): string {
   const whole = Math.floor(decimal);
   const frac = decimal - whole;
-  const match = FRACTIONS.find((f) => Math.abs(frac - f.value) < 0.02);
-  if (!match || frac < 0.01) return whole > 0 ? String(whole) : decimal.toFixed(2);
+  const match = FRACTIONS.find((f) => Math.abs(frac - f.value) < 0.00005);
+  if (!match) return decimal.toLocaleString("it-IT", { maximumFractionDigits: 4 });
   return whole > 0 ? `${whole} + ${match.label}` : match.label;
 }
 
@@ -56,7 +58,9 @@ export function MedicationDetail() {
   const [editingTherapy, setEditingTherapy] = useState<Therapy | null>(null);
   const [therapyForm, setTherapyForm] = useState({
     dose_per_intake: 1,
-    intakes_per_day: 1,
+    intakes_per_period: 1,
+    period_unit: "day" as TherapyPeriod,
+    period_length: 1,
     start_date: new Date().toISOString().slice(0, 10),
     end_date: "",
     is_active: true,
@@ -97,7 +101,9 @@ export function MedicationDetail() {
     setEditingTherapy(null);
     setTherapyForm({
       dose_per_intake: 1,
-      intakes_per_day: 1,
+      intakes_per_period: 1,
+      period_unit: "day",
+      period_length: 1,
       start_date: new Date().toISOString().slice(0, 10),
       end_date: "",
       is_active: true,
@@ -110,7 +116,9 @@ export function MedicationDetail() {
     setEditingTherapy(t);
     setTherapyForm({
       dose_per_intake: Number(t.dose_per_intake),
-      intakes_per_day: t.intakes_per_day,
+      intakes_per_period: t.intakes_per_period,
+      period_unit: t.period_unit,
+      period_length: t.period_length,
       start_date: t.start_date,
       end_date: t.end_date ?? "",
       is_active: t.is_active,
@@ -125,7 +133,9 @@ export function MedicationDetail() {
       const data = {
         medication_id: medId,
         dose_per_intake: therapyForm.dose_per_intake,
-        intakes_per_day: therapyForm.intakes_per_day,
+        intakes_per_period: therapyForm.intakes_per_period,
+        period_unit: therapyForm.period_unit,
+        period_length: therapyForm.period_length,
         start_date: therapyForm.start_date,
         end_date: therapyForm.end_date || null,
         is_active: therapyForm.is_active,
@@ -135,7 +145,7 @@ export function MedicationDetail() {
         await therapiesApi.update(editingTherapy.id, data);
         toast({ title: "Terapia aggiornata" });
       } else {
-        await therapiesApi.create(data as any);
+        await therapiesApi.create(data);
         toast({ title: "Terapia aggiunta" });
       }
       setTherapyDialogOpen(false);
@@ -252,7 +262,7 @@ export function MedicationDetail() {
             { label: "Rimanenti", value: `${Number(level.remaining_quantity).toFixed(2)} ${medication.unit}` },
             { label: "Giorni rimanenti", value: level.days_remaining != null ? `${Number(level.days_remaining).toFixed(1)}` : "—" },
             { label: "Fine scorte stimata", value: estimatedEndDate(level.days_remaining) },
-            { label: "Dose giornaliera", value: level.daily_dose > 0 ? `${Number(level.daily_dose).toFixed(2)} ${medication.unit}/g` : "—" },
+            { label: "Consumo medio", value: level.daily_dose > 0 ? `${Number(level.daily_dose).toFixed(2)} ${medication.unit}/g` : "—" },
           ].map(({ label, value }) => (
             <Card key={label}>
               <CardContent className="pt-4 pb-3">
@@ -301,7 +311,7 @@ export function MedicationDetail() {
                       </div>
                     </div>
                     <p className="font-semibold">
-                      {formatDose(Number(t.dose_per_intake))} {medication.unit} × {t.intakes_per_day}x/giorno
+                      {formatDose(Number(t.dose_per_intake))} {medication.unit} · {t.intakes_per_period} {t.intakes_per_period === 1 ? "volta" : "volte"} ogni {formatTherapyInterval(t)}
                     </p>
                     <p className="text-xs text-muted-foreground mt-0.5">
                       Dal {t.start_date}{t.end_date ? ` al ${t.end_date}` : " · senza scadenza"}
@@ -316,7 +326,7 @@ export function MedicationDetail() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Dose</TableHead>
-                    <TableHead>Somm./giorno</TableHead>
+                    <TableHead>Frequenza</TableHead>
                     <TableHead>Inizio</TableHead>
                     <TableHead>Fine</TableHead>
                     <TableHead>Stato</TableHead>
@@ -327,7 +337,7 @@ export function MedicationDetail() {
                   {therapies.map((t) => (
                     <TableRow key={t.id} className={!t.is_active ? "opacity-50" : ""}>
                       <TableCell>{formatDose(Number(t.dose_per_intake))} {medication.unit}</TableCell>
-                      <TableCell>{t.intakes_per_day}x</TableCell>
+                      <TableCell>{t.intakes_per_period} × ogni {formatTherapyInterval(t)}</TableCell>
                       <TableCell>{t.start_date}</TableCell>
                       <TableCell>{t.end_date ?? "—"}</TableCell>
                       <TableCell>
@@ -433,31 +443,70 @@ export function MedicationDetail() {
 
       {/* Therapy Dialog */}
       <Dialog open={therapyDialogOpen} onOpenChange={setTherapyDialogOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editingTherapy ? "Modifica terapia" : "Aggiungi terapia"}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4 py-2">
+          <form
+            id="therapy-form"
+            className="space-y-4 py-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!saving && therapyForm.dose_per_intake > 0) void handleSaveTherapy();
+            }}
+          >
             <div className="space-y-2">
               <Label>Dose per somministrazione ({medication.unit})</Label>
-              <DoseInput
-                value={therapyForm.dose_per_intake}
-                onChange={(v) => setTherapyForm({ ...therapyForm, dose_per_intake: v })}
-              />
+              {therapyDialogOpen && (
+                <DoseInput
+                  allowCustom
+                  value={therapyForm.dose_per_intake}
+                  onChange={(v) => setTherapyForm({ ...therapyForm, dose_per_intake: v })}
+                />
+              )}
             </div>
-            <div className="space-y-2">
-              <Label>Somministrazioni al giorno</Label>
-              <Input
-                type="number"
-                min={1}
-                value={therapyForm.intakes_per_day}
-                onChange={(e) => setTherapyForm({ ...therapyForm, intakes_per_day: parseInt(e.target.value) || 1 })}
-              />
-            </div>
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">Frequenza</legend>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  aria-label="Numero di somministrazioni"
+                  min={1}
+                  step={1}
+                  className="w-16"
+                  value={therapyForm.intakes_per_period || ""}
+                  onChange={(e) => setTherapyForm({ ...therapyForm, intakes_per_period: e.target.valueAsNumber || 0 })}
+                />
+                <span className="text-sm">ogni</span>
+                <Input
+                  type="number"
+                  aria-label="Durata dell’intervallo"
+                  min={1}
+                  step={1}
+                  className="w-16"
+                  value={therapyForm.period_length || ""}
+                  onChange={(e) => setTherapyForm({ ...therapyForm, period_length: e.target.valueAsNumber || 0 })}
+                />
+                <Select
+                  value={therapyForm.period_unit}
+                  onValueChange={(unit: TherapyPeriod) => setTherapyForm({ ...therapyForm, period_unit: unit })}
+                >
+                  <SelectTrigger aria-label="Base temporale" className="min-w-0 flex-1">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(THERAPY_PERIODS).map(([unit, labels]) => (
+                      <SelectItem key={unit} value={unit}>{labels[therapyForm.period_length === 1 ? 0 : 1]}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </fieldset>
             <div className="space-y-2">
               <Label>Data inizio</Label>
               <Input
                 type="date"
+                required
                 value={therapyForm.start_date}
                 onChange={(e) => setTherapyForm({ ...therapyForm, start_date: e.target.value })}
               />
@@ -478,10 +527,18 @@ export function MedicationDetail() {
                 placeholder="note sulla terapia"
               />
             </div>
-          </div>
+          </form>
           <DialogFooter>
             <Button variant="outline" onClick={() => setTherapyDialogOpen(false)}>Annulla</Button>
-            <Button onClick={handleSaveTherapy} disabled={saving || therapyForm.dose_per_intake <= 0}>
+            <Button
+              type="submit"
+              form="therapy-form"
+              disabled={
+                saving || therapyForm.dose_per_intake <= 0 ||
+                !Number.isInteger(therapyForm.intakes_per_period) || therapyForm.intakes_per_period < 1 ||
+                !Number.isInteger(therapyForm.period_length) || therapyForm.period_length < 1
+              }
+            >
               {saving ? "Salvataggio..." : "Salva"}
             </Button>
           </DialogFooter>

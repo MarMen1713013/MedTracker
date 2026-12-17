@@ -2,11 +2,12 @@ import logging
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, selectinload
 
 from app import models
 from app.database import SessionLocal
-from app.services.calculator import therapy_applies_on_date, therapy_daily_dose
+from app.services.calculator import therapy_dose_on_date, therapy_today
 
 logger = logging.getLogger(__name__)
 
@@ -22,60 +23,60 @@ def record_therapy_usage_for_date(target_date: date, db: Session) -> int:
     note = therapy_usage_note(target_date)
     entry_created_at = datetime.combine(target_date + timedelta(days=1), time.min)
 
-    medications = db.query(models.Medication).all()
+    medications = (
+        db.query(models.Medication)
+        .options(
+            selectinload(models.Medication.therapies).options(
+                selectinload(models.Therapy.suspensions),
+                selectinload(models.Therapy.schedule_history),
+            )
+        )
+        .order_by(models.Medication.id)
+        .with_for_update(key_share=True)
+        .all()
+    )
+    recorded_medications = set(db.scalars(
+        select(models.TherapyStockUsage.medication_id)
+        .where(models.TherapyStockUsage.usage_date == target_date)
+    ))
     for medication in medications:
+        if medication.id in recorded_medications:
+            continue
+
         daily_total = Decimal("0")
 
         for therapy in medication.therapies:
-            if therapy_applies_on_date(therapy, target_date):
-                daily_total += therapy_daily_dose(therapy)
+            daily_total += therapy_dose_on_date(therapy, target_date)
 
         if daily_total <= 0:
             continue
 
-        existing = (
-            db.query(models.StockEntry)
-            .filter(
-                models.StockEntry.medication_id == medication.id,
-                models.StockEntry.notes == note,
-            )
-            .first()
-        )
-        if existing:
-            continue
-
-        db.add(
+        db.add_all([
+            models.TherapyStockUsage(medication_id=medication.id, usage_date=target_date),
             models.StockEntry(
                 medication_id=medication.id,
                 quantity=-daily_total,
                 notes=note,
                 created_at=entry_created_at,
-            )
-        )
+            ),
+        ])
         created_entries += 1
 
-    if created_entries:
-        db.commit()
+    db.commit()
 
     return created_entries
 
 
 def backfill_therapy_usage_entries(up_to_date: date | None = None) -> int:
-    target_end_date = up_to_date or (date.today() - timedelta(days=1))
+    target_end_date = up_to_date or (therapy_today() - timedelta(days=1))
     db = SessionLocal()
 
     try:
-        therapies = (
-            db.query(models.Therapy)
-            .filter(models.Therapy.is_active.is_(True))
-            .order_by(models.Therapy.start_date.asc())
-            .all()
-        )
-        if not therapies:
-            return 0
-
-        start_date = min(therapy.start_date for therapy in therapies)
-        if start_date > target_end_date:
+        start_date = db.query(func.min(models.Therapy.start_date)).scalar()
+        history_start = db.query(func.min(models.TherapyScheduleHistory.start_date)).scalar()
+        if start_date is not None and history_start is not None:
+            start_date = min(start_date, history_start)
+        if start_date is None or start_date > target_end_date:
             return 0
 
         created_entries = 0

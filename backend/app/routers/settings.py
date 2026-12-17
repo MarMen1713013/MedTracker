@@ -37,19 +37,32 @@ def _validate_setting_value(key: str, value: str | None) -> str | None:
     return str(numeric_value)
 
 
+def _effective_notification_hour(value: str | None) -> int:
+    try:
+        normalized_hour = _validate_setting_value("notification_hour", value)
+    except HTTPException:
+        normalized_hour = None
+    return int(normalized_hour) if normalized_hour is not None else app_settings.notification_hour
+
+
+def get_notification_hour(db: Session) -> int:
+    value = (
+        db.query(models.Setting.value)
+        .filter(models.Setting.key == "notification_hour")
+        .scalar()
+    )
+    return _effective_notification_hour(value)
+
+
 @router.get("", response_model=List[schemas.SettingOut])
 def list_settings(
     db: Session = Depends(get_db),
     _: models.User = Depends(get_current_user),
 ):
-    stored_settings = db.query(models.Setting).all()
-    stored_keys = {setting.key for setting in stored_settings}
-    if "backup_retention_days" not in stored_keys:
-        stored_settings.append({
-            "key": "backup_retention_days",
-            "value": str(app_settings.backup_retention_days),
-        })
-    return stored_settings
+    values = {setting.key: setting.value for setting in db.query(models.Setting).all()}
+    values["notification_hour"] = str(_effective_notification_hour(values.get("notification_hour")))
+    values.setdefault("backup_retention_days", str(app_settings.backup_retention_days))
+    return [{"key": key, "value": value} for key, value in values.items()]
 
 
 @router.get("/{key}", response_model=schemas.SettingOut)
@@ -59,6 +72,11 @@ def get_setting(
     _: models.User = Depends(get_current_user),
 ):
     setting = db.query(models.Setting).filter(models.Setting.key == key).first()
+    if key == "notification_hour":
+        return {
+            "key": key,
+            "value": str(_effective_notification_hour(setting.value if setting else None)),
+        }
     if not setting and key == "backup_retention_days":
         return {
             "key": "backup_retention_days",

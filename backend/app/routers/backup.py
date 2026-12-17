@@ -1,6 +1,8 @@
 import os
 import gzip
+import re
 import subprocess
+from tempfile import NamedTemporaryFile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List
@@ -19,7 +21,14 @@ BACKUP_DIR = Path("/backups")
 BACKUP_TABLES = (
     "medications",
     "stock_entries",
+    "therapies",
+    "therapy_suspensions",
+    "therapy_schedule_history",
+    "therapy_stock_usage",
 )
+OWNER_TABLE = "medtracker_backup_owners"
+BACKUP_HEADER = "-- MedTracker backup v3"
+COPY_HEADER = re.compile(r"COPY public\.([a-z_]+) \(([a-z_, ]+)\) FROM stdin;")
 APP_TIMEZONE = ZoneInfo(settings.tz)
 
 
@@ -50,64 +59,151 @@ def _parse_backup_timestamp(path: Path) -> datetime:
         return datetime.fromtimestamp(stat.st_mtime, tz=APP_TIMEZONE)
 
 
-def _sanitize_restore_sql(raw: str) -> bytes:
-    keep_statement_prefixes = (
-        "SET statement_timeout",
-        "SET lock_timeout",
-        "SET idle_in_transaction_session_timeout",
-        "SET client_encoding",
-        "SET standard_conforming_strings",
-        "SELECT pg_catalog.set_config('search_path'",
-        "SET check_function_bodies",
-        "SET xmloption",
-        "SET client_min_messages",
-        "SET row_security",
-    )
-    keep_copy_prefixes = (
-        "COPY public.medications ",
-        "COPY public.stock_entries ",
-    )
-    keep_setval_prefixes = (
-        "SELECT pg_catalog.setval('public.medications_id_seq'",
-        "SELECT pg_catalog.setval('public.stock_entries_id_seq'",
-    )
+def _backup_columns(table: str) -> tuple[str, ...]:
+    if table == OWNER_TABLE:
+        return ("id", "username")
+    return tuple(column.name for column in models.Base.metadata.tables[table].columns)
 
-    filtered_lines: List[str] = []
-    lines = raw.splitlines()
-    index = 0
 
-    while index < len(lines):
-        line = lines[index]
-        stripped = line.strip()
+def _read_copy_sections(
+    raw: str, allowed_tables: tuple[str, ...]
+) -> dict[str, tuple[tuple[str, ...], list[str]]]:
+    sections = {}
+    lines = iter(raw.replace("\r\n", "\n").split("\n"))
+    for line in lines:
+        match = COPY_HEADER.fullmatch(line)
+        if match is None:
+            continue
+        table, field_list = match.groups()
+        columns = tuple(field.strip() for field in field_list.split(","))
+        rows = []
+        for row in lines:
+            if row == r"\.":
+                break
+            rows.append(row)
+        else:
+            raise ValueError(f"Sezione incompleta nel backup: {table}")
 
-        if "transaction_timeout" in line:
-            index += 1
+        if table not in allowed_tables:
             continue
-        if stripped.startswith("\\restrict") or stripped.startswith("\\unrestrict"):
-            index += 1
-            continue
-        if any(stripped.startswith(prefix) for prefix in keep_statement_prefixes):
-            filtered_lines.append(line)
-            index += 1
-            continue
-        if any(stripped.startswith(prefix) for prefix in keep_setval_prefixes):
-            filtered_lines.append(line)
-            index += 1
-            continue
-        if any(stripped.startswith(prefix) for prefix in keep_copy_prefixes):
-            filtered_lines.append(line)
-            index += 1
-            while index < len(lines):
-                filtered_lines.append(lines[index])
-                if lines[index].strip() == "\\.":
-                    index += 1
-                    break
-                index += 1
-            continue
+        if (
+            table in sections or len(set(columns)) != len(columns)
+            or not set(columns) <= set(_backup_columns(table))
+        ):
+            raise ValueError(f"Colonne non valide nel backup: {table}")
+        sections[table] = (columns, rows)
 
-        index += 1
+    return sections
 
-    return ("\n".join(filtered_lines) + "\n").encode()
+
+def _build_restore_sql(raw: str) -> bytes:
+    raw = raw.lstrip()
+    full_backup = raw.startswith("-- MedTracker backup ")
+    allowed_tables = (*BACKUP_TABLES, OWNER_TABLE) if full_backup else ("medications", "stock_entries")
+    sections = _read_copy_sections(raw, allowed_tables)
+    if not {"medications", "stock_entries"} <= sections.keys():
+        raise ValueError("Il backup deve contenere farmaci e movimenti di scorta")
+    if raw.startswith(BACKUP_HEADER) and "therapy_stock_usage" not in sections:
+        raise ValueError("Il backup dei consumi automatici è incompleto")
+
+    def copy(table: str, target: str) -> str:
+        columns, rows = sections[table]
+        return "\n".join([f"COPY {target} ({', '.join(columns)}) FROM stdin;", *rows, r"\."])
+
+    tables = ", ".join(f"public.{table}" for table in BACKUP_TABLES)
+    statements = [f"LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE;"]
+    if full_backup:
+        if not {"therapies", "therapy_suspensions", "therapy_schedule_history", OWNER_TABLE} <= sections.keys():
+            raise ValueError("Il backup delle terapie è incompleto")
+        statements.extend([
+            f"TRUNCATE TABLE {tables} RESTART IDENTITY;",
+            copy("medications", "public.medications"),
+            copy("stock_entries", "public.stock_entries"),
+            "CREATE TEMP TABLE restore_owners (id integer PRIMARY KEY, username text NOT NULL UNIQUE) ON COMMIT DROP;",
+            copy(OWNER_TABLE, "restore_owners"),
+            "CREATE TEMP TABLE restore_therapies (LIKE public.therapies INCLUDING DEFAULTS) ON COMMIT DROP;",
+            copy("therapies", "restore_therapies"),
+            """
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT FROM restore_therapies AS therapy
+        WHERE therapy.user_id IS NOT NULL AND NOT EXISTS (
+            SELECT FROM restore_owners AS owner
+            JOIN public.users AS account USING (username)
+            WHERE owner.id = therapy.user_id
+        )
+    ) THEN
+        RAISE EXCEPTION 'Uno o più utenti associati alle terapie sono assenti';
+    END IF;
+END $$;
+UPDATE restore_therapies AS therapy
+SET user_id = account.id
+FROM restore_owners AS owner JOIN public.users AS account USING (username)
+WHERE therapy.user_id = owner.id;
+INSERT INTO public.therapies SELECT * FROM restore_therapies;
+""",
+            copy("therapy_suspensions", "public.therapy_suspensions"),
+            copy("therapy_schedule_history", "public.therapy_schedule_history"),
+        ])
+    else:
+        medication_columns = sections["medications"][0]
+        columns = ", ".join(medication_columns)
+        updates = ", ".join(f"{column} = EXCLUDED.{column}" for column in medication_columns if column != "id")
+        dosage_mismatch = (
+            "OR archived.dosage IS DISTINCT FROM current_medication.dosage"
+            if "dosage" in medication_columns else ""
+        )
+        statements.extend([
+            "CREATE TEMP TABLE restore_medications (LIKE public.medications INCLUDING DEFAULTS) ON COMMIT DROP;",
+            copy("medications", "restore_medications"),
+            f"""
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT FROM public.therapies AS therapy
+        JOIN public.medications AS current_medication ON current_medication.id = therapy.medication_id
+        LEFT JOIN restore_medications AS archived ON archived.id = current_medication.id
+        WHERE archived.id IS NULL
+            OR (archived.name, archived.unit)
+                IS DISTINCT FROM (current_medication.name, current_medication.unit)
+            {dosage_mismatch}
+    ) THEN
+        RAISE EXCEPTION 'Il backup delle scorte non è compatibile con i farmaci delle terapie presenti';
+    END IF;
+END $$;
+TRUNCATE TABLE public.stock_entries, public.therapy_stock_usage RESTART IDENTITY;
+DELETE FROM public.medications AS medication
+WHERE NOT EXISTS (SELECT FROM restore_medications WHERE id = medication.id);
+""",
+            f"INSERT INTO public.medications ({columns}) SELECT {columns} FROM restore_medications "
+            f"ON CONFLICT (id) DO UPDATE SET {updates};",
+            copy("stock_entries", "public.stock_entries"),
+        ])
+
+    if "therapy_stock_usage" in sections:
+        statements.append(copy("therapy_stock_usage", "public.therapy_stock_usage"))
+    else:
+        statements.append("""
+INSERT INTO public.therapy_stock_usage (medication_id, usage_date)
+SELECT DISTINCT medication_id, created_at::date - 1
+FROM public.stock_entries
+WHERE created_at::time = TIME '00:00:00'
+  AND notes = 'uso per terapia del ' || to_char(created_at::date - 1, 'YYYYMMDD');
+""")
+
+    # Unlike setval(), ALTER SEQUENCE ... RESTART rolls back with the data.
+    for table in BACKUP_TABLES:
+        if table in sections and "id" in _backup_columns(table):
+            statements.append(f"""
+DO $$
+BEGIN
+    EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s',
+        pg_get_serial_sequence('public.{table}', 'id'),
+        (SELECT coalesce(max(id)::bigint, 0) + 1 FROM public.{table}));
+END $$;
+""")
+    return "\n".join([*statements, ""]).encode("utf-8")
 
 
 def _read_backup_sql(filepath: Path) -> bytes:
@@ -134,34 +230,61 @@ def _get_backup_files() -> List[schemas.BackupFile]:
     return files
 
 
+def _run_backup_sql(sql: bytes) -> subprocess.CompletedProcess:
+    cmd = [
+        "psql",
+        "-X",
+        "--quiet",
+        "--no-align",
+        "--tuples-only",
+        "--set=ON_ERROR_STOP=1",
+        "--single-transaction",
+        "--file=-",
+        f"--host={settings.postgres_host}",
+        f"--username={settings.postgres_user}",
+        f"--dbname={settings.postgres_db}",
+    ]
+    env = os.environ.copy()
+    env["PGPASSWORD"] = settings.postgres_password
+    env["PGCLIENTENCODING"] = "UTF8"
+    return subprocess.run(cmd, input=sql, capture_output=True, env=env)
+
+
 def create_backup() -> str:
     _ensure_backup_dir()
     timestamp = datetime.now(APP_TIMEZONE).strftime("%Y%m%d_%H%M%S")
     filename = f"medtracker_{timestamp}.sql.gz"
     filepath = BACKUP_DIR / filename
 
-    pg_dump_cmd = [
-        "pg_dump",
-        f"--host={settings.postgres_host}",
-        f"--username={settings.postgres_user}",
-        f"--dbname={settings.postgres_db}",
-        "--format=plain",
-        "--data-only",
-        "--no-owner",
-        "--no-acl",
+    statements = [
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;",
+        f"SELECT '{BACKUP_HEADER}';",
     ]
-    for table in BACKUP_TABLES:
-        pg_dump_cmd.append(f"--table=public.{table}")
-
-    env = os.environ.copy()
-    env["PGPASSWORD"] = settings.postgres_password
-
-    result = subprocess.run(pg_dump_cmd, capture_output=True, env=env)
+    for table in (*BACKUP_TABLES, OWNER_TABLE):
+        columns = ", ".join(_backup_columns(table))
+        source = f"SELECT {columns} FROM public.{table}"
+        if table == OWNER_TABLE:
+            source = (
+                "SELECT id, username FROM public.users "
+                "WHERE id IN (SELECT user_id FROM public.therapies)"
+            )
+        statements.extend([
+            f"SELECT 'COPY public.{table} ({columns}) FROM stdin;';",
+            f"COPY ({source}) TO STDOUT;",
+            "SELECT chr(92) || '.';",
+        ])
+    result = _run_backup_sql("\n".join(statements).encode("utf-8"))
     if result.returncode != 0:
-        raise RuntimeError(f"pg_dump failed: {result.stderr.decode()}")
+        raise RuntimeError(f"Backup failed: {result.stderr.decode()}")
 
-    with gzip.open(filepath, "wb") as gz_file:
-        gz_file.write(result.stdout)
+    with NamedTemporaryFile(dir=BACKUP_DIR, delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+    try:
+        with gzip.open(temporary_path, "wb") as gz_file:
+            gz_file.write(result.stdout)
+        temporary_path.replace(filepath)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
     return filename
 
@@ -290,31 +413,12 @@ def restore_backup(
     if not filepath.exists():
         raise HTTPException(status_code=404, detail="Backup file not found")
 
-    env = os.environ.copy()
-    env["PGPASSWORD"] = settings.postgres_password
+    try:
+        sql = _build_restore_sql(_read_backup_sql(filepath).decode("utf-8-sig"))
+    except (ValueError, EOFError, gzip.BadGzipFile) as exc:
+        raise HTTPException(status_code=400, detail=f"Backup non valido: {exc}") from exc
 
-    raw = _read_backup_sql(filepath).decode("utf-8", errors="replace")
-    filtered = _sanitize_restore_sql(raw)
-
-    psql_cmd = [
-        "psql",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-X",
-        f"--host={settings.postgres_host}",
-        f"--username={settings.postgres_user}",
-        f"--dbname={settings.postgres_db}",
-    ]
-
-    # Reset medications and stock, and clear therapies that would otherwise
-    # reference restored medications inconsistently.
-    truncate_sql = (
-        "TRUNCATE TABLE stock_entries, therapies, medications "
-        "RESTART IDENTITY CASCADE;\n"
-    ).encode()
-    subprocess.run(psql_cmd, input=truncate_sql, capture_output=True, env=env)
-
-    result = subprocess.run(psql_cmd, input=filtered, capture_output=True, env=env)
+    result = _run_backup_sql(sql)
     if result.returncode != 0:
         raise HTTPException(
             status_code=500,
